@@ -45,6 +45,7 @@ class InteractiveSSHWorker(QObject):
         self.synapse = 'synapse-device'
         self.dma_driver = 'synapse-dma-audio-driver'
         self.current_device_service = ''
+        self.osname = ''
 
         self.jump_client = paramiko.SSHClient()
         self.jump_client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
@@ -85,7 +86,8 @@ class InteractiveSSHWorker(QObject):
                          'AMEnabled': False,
                          'AMLevelOverflow': 0.0, 'AMNominalLevel': 0.0,
                          'AMSilenceAudioThreshold': -52.0, 'AMSilenceCountThreshold': 3000,
-                         'UartUL2': False, 'UseGW4': False}
+                         'UartUL2': False, 'UseGW4': False,
+                         'OsName': ''}
 
         self.main_settings = {'DeviceIpAddr1': "192.168.88.137", 'DeviceIpAddr2': "192.168.188.137",
                          'DHCP1': False, 'DHCP2': False,
@@ -102,7 +104,8 @@ class InteractiveSSHWorker(QObject):
                          'AMEnabled': False,
                          'AMLevelOverflow': 0.0, 'AMNominalLevel': 0.0,
                          'AMSilenceAudioThreshold': -52.0, 'AMSilenceCountThreshold': 3000,
-                         'UartUL2': False, 'UseGW4': False}
+                         'UartUL2': False, 'UseGW4': False,
+                         'OsName': ''}
         self.current_settings = {'DeviceIpAddr1': '', 'DeviceIpAddr2': '',
                             'DHCP1': False, 'DHCP2': False,
                             'MacAddr1': '', 'MacAddr2': '',
@@ -117,7 +120,8 @@ class InteractiveSSHWorker(QObject):
                             'AMEnabled': False,
                             'AMLevelOverflow': 0.0, 'AMNominalLevel': 0.0,
                             'AMSilenceAudioThreshold': -52.0, 'AMSilenceCountThreshold': 3000,
-                            'UartUL2': False}
+                            'UartUL2': False, 'UseGW4': False,
+                            'OsName': ''}
 
     def connect(self, host=None,port=None, jump_flag=None, jump_host=None, jump_port=None, jump_user=None,
                 jump_pass=None, user=None, secret=None):
@@ -425,7 +429,8 @@ class InteractiveSSHWorker(QObject):
 
                 elif task == "repair_partition":
                     self.send_log_string(f"Start repair root partition.")
-                    self.send_command(f"rm /home/ubuntu/partition_extended")
+                    cmd = f"bash -c 'rm /etc/.partition_extended /home/ubuntu/partition_extended'"
+                    self.send_command(cmd, True)
                     cmd = f"bash -c 'mount -o remount,ro / ; e2fsck -f -y /dev/mmcblk0p2 ; mount -o remount,rw /'"
                     self.send_command(cmd, True)
                     cmd = f"bash -c 'growpart /dev/mmcblk0 2 -v -u off ; partx -u /dev/mmcblk0 ; resize2fs /dev/mmcblk0p2'"
@@ -653,12 +658,10 @@ class InteractiveSSHWorker(QObject):
     def get_device_info(self):
         try:
             self.send_log_string(f"Device checking")
-            self.send_command('touch cardtest')
-            if not self.check_sd_write():
-                #QMessageBox.critical('SD card error', f'{self.EntryDeviceIP.text()}: SD card write error is detected')
-                self.send_log_string(f"SD card write error is detected")
             self.netplan_checker()
             self.send_log_string(f"Getting device info. Please wait...")
+            self.osname = self.send_command('. /etc/os-release && echo "$PRETTY_NAME"').strip()
+            self.send_log_string(self.osname)
             settings = self.convert_from_json(
                 self.send_command('cat /usr/share/synapse/device/storage/DeviceInfo-DeviceInfo.json'))
             status = "ID: " + self.get_from_dict(settings['value'], 'unique_unit_id', '')
@@ -692,6 +695,8 @@ class InteractiveSSHWorker(QObject):
             self.send_log_string(f'AES67 status: {status1} - {status2}')
             self.get_renderer()
             self.get_device_mode()
+            if not self.check_sd_write():
+                self.send_log_string(f"SD card write error is detected")
         except Exception as exc:
             self.send_log_string(f"Problem: {exc}")
 
@@ -709,10 +714,12 @@ class InteractiveSSHWorker(QObject):
         self.synapse_device_status,_ = self.get_service_status(self.synapse)
         self.dma_driver_status,_ = self.get_service_status(self.dma_driver)
         if self.synapse_device_status == 'enabled':
+            self.current_device_service = self.synapse
             if self.dma_driver_status not in ('masked','not-found'):
                 self.send_log_string('DMA driver not masked, fixing')
                 self.send_command(f'bash -c "systemctl disable {self.dma_driver} ; systemctl mask {self.dma_driver}"',True)
         elif self.dma_driver_status == 'enabled':
+            self.current_device_service = self.dma_driver
             if self.synapse_device_status not in ('masked','not-found'):
                 self.send_log_string('Synapse device not masked, fixing')
                 self.send_command(f'bash -c "systemctl disable {self.synapse} ; systemctl mask {self.synapse}"', True)
@@ -788,7 +795,7 @@ class InteractiveSSHWorker(QObject):
             path = '/etc/netplan/'
             lst_files = [i for i in self.send_command(f"ls {path}").split('\n') if i[-5:] == '.yaml']
             for i in lst_files:
-                cur_netplan_file = self.convert_from_yaml(self.send_command(f"cat {path}{i}"))
+                cur_netplan_file = self.convert_from_yaml(self.send_command(f"cat {path}{i}",True))
                 aname = 'eth0'
                 if aname in cur_netplan_file['network']['ethernets']:
                     if 'addresses' in cur_netplan_file['network']['ethernets'][aname]:
@@ -904,6 +911,7 @@ class InteractiveSSHWorker(QObject):
                         self.current_settings['TimeServers'] = ','.join(servers)
             except Exception as exc:
                 self.send_log_string(f"Something went wrong. {exc}")
+            self.current_settings['OsName'] = self.osname
             self.update_entry.emit(self.current_settings)
         except Exception as exc:
             self.send_log_string(f"Something went wrong. {exc}")
@@ -936,6 +944,8 @@ class InteractiveSSHWorker(QObject):
             if '%' in free:
                 free = free.replace('%','')
                 if int(free) > 20:
+                    cmd = f"bash -c 'rm /etc/.partition_extended /home/ubuntu/partition_extended'"
+                    self.send_command(cmd, True)
                     cmd = f"bash -c 'mount -o remount,ro / ; e2fsck -f -y /dev/mmcblk0p2 ; mount -o remount,rw /'"
                     self.send_command(cmd, True)
                     cmd = f"bash -c 'growpart /dev/mmcblk0 2 -v -u off ; partx -u /dev/mmcblk0 ; resize2fs /dev/mmcblk0p2'"
@@ -962,9 +972,14 @@ class InteractiveSSHWorker(QObject):
             return False
 
     def backup_files_to_boot(self):
-        self.send_command(f"mkdir /boot/uboot/settings", True)
-        self.send_command(f"mkdir /boot/uboot/settings/etc", True)
-        self.send_command(f"cp -r -f /usr/share/synapse/device/storage/ /boot/uboot/settings/", True)
+        makedirs = (f"mkdir -p /boot/uboot/settings/device && "
+                    f"mkdir -p /boot/uboot/settings/dma-audio-driver && "
+                    f"mkdir -p /boot/uboot/settings/etc && "
+                    f"touch /boot/uboot/settings/{self.current_device_service}")
+        self.send_command(f'bash -c "{makedirs}"', True)
+        self.send_command(f"cp -r -f /usr/share/synapse/device/storage /boot/uboot/settings/device/storage", True)
+        self.send_command(f"cp -r -f /usr/share/synapse/dma-audio-driver/storage /boot/uboot/settings/dma-audio-driver/storage", True)
+        self.send_command(f"cp -r -f /usr/share/synapse/dma-audio-driver/licence* /boot/uboot/settings/dma-audio-driver", True)
         self.send_command(f"cp -r -f /etc/netplan/ /boot/uboot/settings/", True)
         self.send_command(f"cp -f /etc/hostname /boot/uboot/settings/etc/", True)
         self.send_command(f"cp -f /etc/hosts /boot/uboot/settings/etc/", True)
@@ -1007,6 +1022,7 @@ class InteractiveSSHWorker(QObject):
 
     def update_firmware(self,**kwargs):
         filepath = kwargs.get('filepath', '')
+        cleaninstall = kwargs.get('cleaninstall',False)
         if filepath != '':
             if self.check_connected():
                 self.connect_sftp()
@@ -1017,7 +1033,7 @@ class InteractiveSSHWorker(QObject):
                             tail = tail.replace(' ', '\ ')
                             tail = tail.replace('(', '\(')
                             tail = tail.replace(')', '\)')
-                            cmd = f'dpkg -i /home/ubuntu/{tail} ; rm /home/ubuntu/{tail}'
+                            cmd = f'dpkg -i /home/ubuntu/{tail} ; rm /home/ubuntu/{tail} ; sync'
                             self.send_log_string(f"Installing {tail}")
                             self.send_command(f"sh -c \"nohup bash -c '{cmd}' > /dev/null 2>&1\"", True)
                             if 'aes67' in tail:
@@ -1037,12 +1053,13 @@ class InteractiveSSHWorker(QObject):
                         if self.send_sftp(filepath):
                             self.send_log_string('Installing boot')
                             self.send_command(
-                                f"bash -c 'rm /boot/uboot/* ; tar -C \"/boot/uboot\" -xvf ./{tail} ; rm ./{tail}'", True)
+                                f"bash -c 'rm /boot/uboot/* ; tar -C \"/boot/uboot\" -xvf ./{tail} ; rm ./{tail} ; sync'", True)
                             self.send_log_string('Done. Reboot is needed')
                     elif filepath[-7:] == '.img.xz':
                         if self.check_sysrq():
                             self.send_log_string("Installing img")
-                            self.backup_files_to_boot()
+                            if not cleaninstall:
+                                self.backup_files_to_boot()
                             dir = '/tmp/ramdrive/'
                             self.send_command(f"mkdir {dir}", False)
                             self.send_command(f"mount -t tmpfs -o size=512M tmpfs {dir}", True)
@@ -1064,14 +1081,16 @@ class InteractiveSSHWorker(QObject):
                                     max_value = float(max_value_str) * 1024 * 1024
                                 else:
                                     max_value = 3000000000
-                                ro_command = f"service synapse-device stop ; mount -o remount,ro / ; sleep 1 ; mount -o remount,ro /boot/uboot ; sleep 1"
+                                stop_command = f"systemctl stop synapse-device ; systemctl stop synapse-dma-audio-driver"
+                                ro_command = f"echo 1 > /proc/sys/kernel/sysrq ; sleep 1 ; echo u > /proc/sysrq-trigger ; sleep 1 ; mount -o remount,rw {dir}"
                                 disk = "mmcblk0"
                                 if 'p2.img.xz' in tail:
                                     disk = "mmcblk0p2"
-                                xz_command = f'xz -dc {dir}{tail} | dd of=/dev/{disk} status=progress > {dir}log 2>&1'
+                                xz_command = f'xz -dc {dir}{tail} | dd of=/dev/{disk} bs=4M conv=fsync status=progress > {dir}log 2>&1'
                                 sysrq_command = 'echo b > /proc/sysrq-trigger'
+                                self.send_log_string("Image burning")
                                 self.send_command(
-                                    f"sh -c \"nohup bash -c '{ro_command} ; {xz_command} ; sleep 30 ; sync ; {sysrq_command}' > /dev/null 2>&1 &\"",True)
+                                    f"sh -c \"nohup bash -c '{stop_command} ; {ro_command} ; {xz_command} ; sleep 10 ; {sysrq_command}' > /dev/null 2>&1 &\"",True)
                                 time.sleep(0.5)
                                 count,prev_cur_value = 0,0
                                 problem,cur_value_str = '',''
@@ -1106,6 +1125,7 @@ class InteractiveSSHWorker(QObject):
                                 else:
                                     self.send_command(f"sync", True)
                                     self.send_log_string("Rebooting...")
+                                self.add_task("EXIT")
                             else:
                                 self.send_log_string('Problem downloading')
                         else:
@@ -1126,7 +1146,7 @@ class InteractiveSSHWorker(QObject):
                                         dev, cmd_type = '2', 'TR807'
                                     self.send_log_string('Update DECT...')
                                     cmd_cycle = 'for slot in {1..'+ dev + '}; do ' + f'./device_flasher_2.out UART={uart_path} ' + 'SLOT=\${slot} ' + f'{cmd_type}=./{tail} > /dev/null 2>&1 ; done'
-                                    cmd = f'service synapse-device stop ; {cmd_cycle} ; rm ./device_flasher_2.out ; rm ./{tail}'
+                                    cmd = f'service synapse-device stop ; {cmd_cycle} ; rm ./device_flasher_2.out ; rm ./{tail} ; sync'
                                     try:
                                         self.send_command(f"sh -c \"nohup bash -c '{cmd}' > /dev/null 2>&1\"", True,None,300)
                                     except:
@@ -1151,7 +1171,7 @@ class InteractiveSSHWorker(QObject):
                             if self.send_sftp(self.resource_path(flasher_type)):
                                 self.send_command(f"chmod +x ./{flasher_type}", True)
                                 if self.send_sftp(filepath):
-                                    cmd = f'service synapse-device stop ; {erase_cmd} ; {write_cmd} ; rm ./{flasher_type} ; rm ./{tail}'
+                                    cmd = f'service synapse-device stop ; {erase_cmd} ; {write_cmd} ; rm ./{flasher_type} ; rm ./{tail} ; sync'
                                     try:
                                         self.send_log_string('Update started...')
                                         self.send_command(f"sh -c \"nohup bash -c '{cmd}' > {flasher_type}.log 2>&1\"", True,None,300)
@@ -1161,7 +1181,6 @@ class InteractiveSSHWorker(QObject):
                                     except:
                                         ...
                                     self.send_log_string('Done. Reboot is needed')
-                                    #self.add_task('EXIT')
                     else:
                         self.send_log_string('No transmit')
                 else:
@@ -1195,10 +1214,6 @@ class InteractiveSSHWorker(QObject):
         cmd_4 = f'mv {filename} {dir}{filename}'
         full_cmd = f"bash -c '{cmd_1} ; {cmd_2} ; {cmd_3} ; {cmd_4}'"
         self.send_command(full_cmd,True)
-        #self.send_command(f'echo -e "{data}" > {filename}', True)
-        #self.send_command(f'chown --reference={dir}{filename} {filename}', True)
-        #self.send_command(f'chmod --reference={dir}{filename} {filename}', True)
-        #self.send_command(f'mv {filename} {dir}{filename}', True)
 
     def ask_user_dialog(self,header,text):
         result_obj = DialogResult()
@@ -1548,16 +1563,26 @@ class SynapseDevice:
         layout_controls_tab_4.setContentsMargins(*self.MarginsContent)
         layout_controls_tab_4.setSpacing(2)
 
+        self.LabelOSName = QLabel("")
         self.LabelFileName = QLabel("Filename:")
         self.ButtonOpenFile = self.create_qpushbutton(True,'Open file')
         self.ButtonInstall = self.create_qpushbutton(True,'Install')
+        self.CheckBoxCleanInstall = self.create_qcheckbox(True,"Clean install")
 
         self.ButtonOpenFile.clicked.connect(self.open_file)
         self.ButtonInstall.clicked.connect(self.update_firmware)
 
         current_row = 0
 
+        layout_controls_tab_4.addWidget(self.LabelOSName, current_row, 0, 1, 6, Qt.AlignmentFlag.AlignLeft)
+
+        current_row += 1
+
         layout_controls_tab_4.addWidget(self.LabelFileName, current_row, 0, 1, 6,Qt.AlignmentFlag.AlignLeft)
+
+        current_row += 1
+
+        layout_controls_tab_4.addWidget(self.CheckBoxCleanInstall,current_row,0,1,6,Qt.AlignmentFlag.AlignLeft)
 
         current_row += 1
 
@@ -1634,7 +1659,7 @@ class SynapseDevice:
         if self.thread is not None:
             if self.worker is not None:
                 self.worker.add_task('update_start')
-                self.worker.add_task('update_firmware',filepath=self.update_filepath)
+                self.worker.add_task('update_firmware',filepath=self.update_filepath,cleaninstall=self.CheckBoxCleanInstall.isChecked())
                 self.worker.add_task('update_finish')
         else:
             self.update_txt_area('Not connected')
@@ -1689,7 +1714,7 @@ class SynapseDevice:
     def mac_validation(self,line_edit : QLineEdit):
         is_error = False
         mask = '0123456789ABCDEF:'
-        address = line_edit.text()
+        address = line_edit.text().upper()
         address = address.replace(';', ':')
         lst_mac = [i for i in address if i in mask]
         address = ''.join(lst_mac)
@@ -1956,6 +1981,7 @@ class SynapseDevice:
         self.CheckBoxUseUL2.setChecked(dictionary['UartUL2'])
         self.CheckBoxDHCP1.setChecked(dictionary['DHCP1'])
         self.CheckBoxDHCP2.setChecked(dictionary['DHCP2'])
+        self.LabelOSName.setText(dictionary['OsName'])
 
     def update_txt_area(self, text='', change_last_line=False):
         formatted_text = f'[{time.strftime("%H:%M:%S")}] {text}'
@@ -2017,7 +2043,7 @@ if __name__ == "__main__":
     app.setStyle('Fusion')
 
     window = QMainWindow()
-    window.setWindowTitle("TR-804 configurator 23.10.2026")
+    window.setWindowTitle("TR-804 configurator 25.11.2026")
     # self.resize(550, 600)
     # self.setMinimumSize(450, 500)
 
