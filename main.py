@@ -1397,6 +1397,8 @@ class SynapseDevice:
         self.CheckBoxJH = QCheckBox("Enable Jumphost")
         self.CheckBoxJH.setChecked(False)
 
+        self.EntryDeviceIP.returnPressed.connect(self.ButtonConnect.click)
+
         layout_connection_tab_1.addWidget(QLabel('IP-address:'), 0, 0)
         layout_connection_tab_1.addWidget(self.EntryDeviceIP, 0, 1)
         layout_connection_tab_1.addWidget(self.CheckBoxJH, 0, 2)
@@ -1667,39 +1669,31 @@ class SynapseDevice:
 
         current_row = 0
 
-        layout_controls_tab_3.addWidget(QLabel('TimeZone: '), current_row, 0, Qt.AlignmentFlag.AlignRight)
-        layout_controls_tab_3.addWidget(self.ComboBoxTimeZone, current_row, 1)
-        layout_controls_tab_3.addWidget(self.ButtonSetTimeZone, current_row, 2)
+        layout_controls_tab_3.addWidget(self.ComboBoxTimeZone, current_row, 0)
+        layout_controls_tab_3.addWidget(self.ButtonSetTimeZone, current_row, 1)
+        layout_controls_tab_3.addWidget(QLabel(''), current_row, 2, Qt.AlignmentFlag.AlignRight)
+        layout_controls_tab_3.addWidget(self.ButtonRepairPartition, current_row, 3)
+        layout_controls_tab_3.addWidget(self.ButtonReboot, current_row, 4)
 
         current_row += 1
 
-        layout_controls_tab_3.addWidget(QLabel('Network renderer: '), current_row, 0, Qt.AlignmentFlag.AlignRight)
-        layout_controls_tab_3.addWidget(self.ComboBoxRenderer, current_row, 1)
-        layout_controls_tab_3.addWidget(self.ButtonSetRenderer, current_row, 2)
+        layout_controls_tab_3.addWidget(self.ComboBoxRenderer, current_row, 0)
+        layout_controls_tab_3.addWidget(self.ButtonSetRenderer, current_row, 1)
+        layout_controls_tab_3.addWidget(self.ButtonSendLicense, current_row, 3)
+        layout_controls_tab_3.addWidget(self.ButtonGetLicense, current_row, 4)
 
         current_row += 1
 
-        layout_controls_tab_3.addWidget(QLabel('Device mode: '), current_row,0,Qt.AlignmentFlag.AlignRight)
-        layout_controls_tab_3.addWidget(self.ComboBoxDeviceMode,current_row,1)
-        layout_controls_tab_3.addWidget(self.ButtonSetDeviceMode, current_row, 2)
+        layout_controls_tab_3.addWidget(self.ComboBoxDeviceMode,current_row,0)
+        layout_controls_tab_3.addWidget(self.ButtonSetDeviceMode, current_row, 1)
+        layout_controls_tab_3.addWidget(self.ButtonRestart, current_row, 3)
+        layout_controls_tab_3.addWidget(self.ButtonStop, current_row, 4)
 
         current_row += 1
 
-        layout_controls_tab_3.addWidget(self.ButtonRestart, current_row, 0)
-        layout_controls_tab_3.addWidget(self.ComboBoxUsePtpToSystem,current_row,1)
-        layout_controls_tab_3.addWidget(self.ButtonSetPTPMode, current_row, 2)
-
-        current_row += 1
-
-        layout_controls_tab_3.addWidget(self.ButtonStop, current_row, 0)
-        layout_controls_tab_3.addWidget(self.ButtonReboot, current_row, 1)
-        layout_controls_tab_3.addWidget(self.ButtonSendLicense, current_row, 2)
-
-        current_row += 1
-
-        layout_controls_tab_3.addWidget(self.ButtonStatus, current_row, 0)
-        layout_controls_tab_3.addWidget(self.ButtonRepairPartition, current_row, 1)
-        layout_controls_tab_3.addWidget(self.ButtonGetLicense, current_row, 2)
+        layout_controls_tab_3.addWidget(self.ComboBoxUsePtpToSystem,current_row,0)
+        layout_controls_tab_3.addWidget(self.ButtonSetPTPMode, current_row, 1)
+        layout_controls_tab_3.addWidget(self.ButtonStatus, current_row, 3)
 
         self.settings_tabs.addTab(controls_tab_3, "Controls")
 
