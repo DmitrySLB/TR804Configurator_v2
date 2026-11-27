@@ -35,6 +35,7 @@ class InteractiveSSHWorker(QObject):
     device_status_signal = pyqtSignal(str,str)
     renderer_status_signal = pyqtSignal(int)
     timezone_status_signal = pyqtSignal(str)
+    ptp_status_signal = pyqtSignal(int)
 
     def __init__(self,host,port,jump_flag,jump_host,jump_port,jump_user,jump_pass,user,secret):
         super().__init__()
@@ -456,6 +457,9 @@ class InteractiveSSHWorker(QObject):
                 elif task == "set_timezone":
                     self.set_timezone(**kwargs)
 
+                elif task == "set_ptp_mode":
+                    self.set_ptp_mode(**kwargs)
+
             except (paramiko.SSHException, socket.error, Exception) as e:
                 self.handle_critical_error(f"Потеряно соединение SSH при выполнении '{task}': {e}")
         else:
@@ -706,6 +710,7 @@ class InteractiveSSHWorker(QObject):
             self.get_current_timezone()
             self.get_renderer()
             self.get_device_mode()
+            self.get_ptp_mode()
             if not self.check_sd_write():
                 self.send_log_string(f"SD card write error is detected")
         except Exception as exc:
@@ -724,7 +729,6 @@ class InteractiveSSHWorker(QObject):
 
     def get_current_timezone(self):
         date = self.send_command('date +%z').strip()[0:3]
-        print(date)
         timezone = f"UTC{date}"
         self.timezone_status_signal.emit(timezone)
 
@@ -748,6 +752,10 @@ class InteractiveSSHWorker(QObject):
         self.synapse_device_status,_ = self.get_service_status(self.synapse)
         self.dma_driver_status,_ = self.get_service_status(self.dma_driver)
         self.device_status_signal.emit(self.synapse_device_status,self.dma_driver_status)
+
+    def get_ptp_mode(self):
+        cmd = f"[ \"$(grep -cE '^[[:space:]]*#[[:space:]]*(\[ptp_domain |interfaces |delay )' /etc/linuxptp/timemaster.conf)\" -ne 3 ] ; echo $?"
+        self.ptp_status_signal.emit(int(self.send_command(f'bash -c "{self.convert_to_base64(cmd)}"').strip()))
 
     def get_from_dict(self, dictionary=None, dict_key='', default=''):
         if dictionary is None:
@@ -1039,6 +1047,24 @@ class InteractiveSSHWorker(QObject):
         else:
             self.send_log_string(f'Not connected')
 
+    def set_ptp_mode(self,**kwargs):
+        new_mode = kwargs.get('mode',0)
+        self.send_log_string('ptp mode is changing...')
+        filename = '/etc/linuxptp/timemaster.conf'
+        if 'timemaster.conf' in self.send_command('ls /etc/linuxptp/',True):
+            cmd = f"sed -i 's/^#\+/#/' {filename}"
+            self.send_command(f"bash -c '{self.convert_to_base64(cmd)}'",True)
+            cmd = f"sed -i -E 's/^#(\[ptp_domain |interfaces |delay )/\\1/' {filename}"
+            self.send_command(f"bash -c '{self.convert_to_base64(cmd)}'",True)
+            if new_mode == 1:
+                cmd = f"sed -i -E 's/^(\[ptp_domain |interfaces |delay )/#\\1/' {filename}"
+                self.send_command(f"bash -c '{self.convert_to_base64(cmd)}'", True)
+            self.send_command(f"systemctl restart timemaster", True)
+            self.send_log_string('ptp mode changed.')
+        else:
+            self.send_log_string('no linuxptp found.')
+
+
     def set_timezone(self,**kwargs):
         new_timezone = kwargs.get('timezone','')
         self.send_log_string('Timezone is changing...')
@@ -1304,18 +1330,18 @@ class SynapseDevice:
         self.isTr804 = False
         self.update_filepath = ''
         self.all_timezones = {
-            "UTC−12": "Etc/GMT+12",
-            "UTC−11 Паго-Паго": "Pacific/Pago_Pago",
-            "UTC−10 Гонолулу": "Pacific/Honolulu",
-            "UTC−09 Анкоридж": "America/Anchorage",
-            "UTC−08 Лос-Анджелес": "America/Los_Angeles",
-            "UTC−07 Финикс": "America/Phoenix",
-            "UTC−06 Чикаго": "America/Chicago",
-            "UTC−05 Нью-Йорк": "America/New_York",
-            "UTC−04 Сантьяго": "America/Halifax",
-            "UTC−03 Буэнос-Айрес": "America/Argentina/Buenos_Aires",
-            "UTC−02 Южная Георгия": "Atlantic/South_Georgia",
-            "UTC−01 Азорские о-ва": "Atlantic/Azores",
+            "UTC-12": "Etc/GMT+12",
+            "UTC-11 Паго-Паго": "Pacific/Pago_Pago",
+            "UTC-10 Гонолулу": "Pacific/Honolulu",
+            "UTC-09 Анкоридж": "America/Anchorage",
+            "UTC-08 Лос-Анджелес": "America/Los_Angeles",
+            "UTC-07 Финикс": "America/Phoenix",
+            "UTC-06 Чикаго": "America/Chicago",
+            "UTC-05 Нью-Йорк": "America/New_York",
+            "UTC-04 Сантьяго": "America/Halifax",
+            "UTC-03 Буэнос-Айрес": "America/Argentina/Buenos_Aires",
+            "UTC-02 Южная Георгия": "Atlantic/South_Georgia",
+            "UTC-01 Азорские о-ва": "Atlantic/Azores",
             "UTC±00 Лондон(UTC/GMT)": "Atlantic/Reykjavik",
             "UTC+01 Берлин": "Europe/Berlin",
             "UTC+02 Калининград(МСК−1)": "Europe/Kaliningrad",
@@ -1595,7 +1621,7 @@ class SynapseDevice:
         current_row += 1
 
         layout_settings_tab_2.addWidget(self.CheckBoxTimeServers, current_row, 0)
-        layout_settings_tab_2.addWidget(self.EntryTimeServers, current_row, 1, 1, 5)
+        layout_settings_tab_2.addWidget(self.EntryTimeServers, current_row, 1, 1, 4)
 
         current_row += 1
 
@@ -1616,7 +1642,9 @@ class SynapseDevice:
         self.ButtonRepairPartition = self.create_qpushbutton(True,'Repair partition')
         self.ButtonSetDeviceMode = self.create_qpushbutton(True,'Set device mode')
         self.ButtonSetRenderer = self.create_qpushbutton(True,'Set renderer')
-        self.ComboBoxTimeZone = self.create_qcombobox(True,self.all_timezones.keys(),False,self.all_timezones.values())
+        self.ButtonSetPTPMode= self.create_qpushbutton(True, 'Set ptp mode')
+        self.ComboBoxUsePtpToSystem = self.create_qcombobox(True,['PTP to systime','no PTP to systime'],False)
+        self.ComboBoxTimeZone = self.create_qcombobox(True,list(self.all_timezones.keys()),False,self.all_timezones.values())
         self.ComboBoxRenderer = self.create_qcombobox(True,['','NetworkManager','networkd'],False)
         self.ComboBoxRenderer.model().item(0).setEnabled(False)
         self.ComboBoxDeviceMode = self.create_qcombobox(True,['','Synapse device','AES67 Node'],False)
@@ -1635,6 +1663,7 @@ class SynapseDevice:
         self.ButtonSendLicense.clicked.connect(self.send_license_file)
         self.ButtonGetLicense.clicked.connect(self.get_license_file)
         self.ButtonSetTimeZone.clicked.connect(self.set_timezone)
+        self.ButtonSetPTPMode.clicked.connect(self.set_ptp_mode)
 
         current_row = 0
 
@@ -1657,18 +1686,20 @@ class SynapseDevice:
         current_row += 1
 
         layout_controls_tab_3.addWidget(self.ButtonRestart, current_row, 0)
+        layout_controls_tab_3.addWidget(self.ComboBoxUsePtpToSystem,current_row,1)
+        layout_controls_tab_3.addWidget(self.ButtonSetPTPMode, current_row, 2)
+
+        current_row += 1
+
+        layout_controls_tab_3.addWidget(self.ButtonStop, current_row, 0)
         layout_controls_tab_3.addWidget(self.ButtonReboot, current_row, 1)
         layout_controls_tab_3.addWidget(self.ButtonSendLicense, current_row, 2)
 
         current_row += 1
 
-        layout_controls_tab_3.addWidget(self.ButtonStop, current_row, 0)
+        layout_controls_tab_3.addWidget(self.ButtonStatus, current_row, 0)
         layout_controls_tab_3.addWidget(self.ButtonRepairPartition, current_row, 1)
         layout_controls_tab_3.addWidget(self.ButtonGetLicense, current_row, 2)
-
-        current_row += 1
-
-        layout_controls_tab_3.addWidget(self.ButtonStatus, current_row, 0)
 
         self.settings_tabs.addTab(controls_tab_3, "Controls")
 
@@ -1784,6 +1815,13 @@ class SynapseDevice:
         else:
             self.update_txt_area('Not connected')
 
+    def set_ptp_mode(self):
+        if self.thread is not None:
+            if self.worker is not None:
+                self.worker.add_task('set_ptp_mode', mode=self.ComboBoxUsePtpToSystem.currentIndex())
+        else:
+            self.update_txt_area('Not connected')
+
     def set_timezone(self):
         if self.thread is not None:
             if self.worker is not None:
@@ -1845,6 +1883,7 @@ class SynapseDevice:
             self.worker.device_status_signal.connect(self.update_device_mode)
             self.worker.renderer_status_signal.connect(self.update_renderer)
             self.worker.timezone_status_signal.connect(self.update_timezone)
+            self.worker.ptp_status_signal.connect(self.update_ptp_status)
 
             self.worker.finished_signal.connect(self.thread.quit)
             self.thread.finished.connect(self.on_disconnected)
@@ -1978,9 +2017,11 @@ class SynapseDevice:
         else:
             self.update_buttons_state('unlock_update')
 
+    def update_ptp_status(self,status):
+        self.ComboBoxUsePtpToSystem.setCurrentIndex(status)
+
     def update_timezone(self,timezone):
         index = self.ComboBoxTimeZone.findText(timezone, Qt.MatchFlag.MatchContains)
-        print(index)
         if index >= 0:
             self.ComboBoxTimeZone.setCurrentIndex(index)
 
