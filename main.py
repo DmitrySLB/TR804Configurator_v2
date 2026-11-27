@@ -34,6 +34,7 @@ class InteractiveSSHWorker(QObject):
     finished_signal = pyqtSignal()  # Вызывается только при полном отключении
     device_status_signal = pyqtSignal(str,str)
     renderer_status_signal = pyqtSignal(int)
+    timezone_status_signal = pyqtSignal(str)
 
     def __init__(self,host,port,jump_flag,jump_host,jump_port,jump_user,jump_pass,user,secret):
         super().__init__()
@@ -446,6 +447,15 @@ class InteractiveSSHWorker(QObject):
                 elif task == "set_renderer":
                     self.set_new_renderer(**kwargs)
 
+                elif task == "get_license":
+                    self.get_hwinfo_file(**kwargs)
+
+                elif task == "send_license":
+                    self.send_license_file(**kwargs)
+
+                elif task == "set_timezone":
+                    self.set_timezone(**kwargs)
+
             except (paramiko.SSHException, socket.error, Exception) as e:
                 self.handle_critical_error(f"Потеряно соединение SSH при выполнении '{task}': {e}")
         else:
@@ -693,6 +703,7 @@ class InteractiveSSHWorker(QObject):
             self.send_log_string(f'Synapse status: {status1} - {status2}')
             status1,status2 = self.get_service_status(self.dma_driver)
             self.send_log_string(f'AES67 status: {status1} - {status2}')
+            self.get_current_timezone()
             self.get_renderer()
             self.get_device_mode()
             if not self.check_sd_write():
@@ -703,8 +714,19 @@ class InteractiveSSHWorker(QObject):
     def get_service_status(self,service_name):
         status1 = self.send_command(f"systemctl is-enabled {service_name}").strip()
         status2 = self.send_command(f"systemctl is-active {service_name}").strip()
+        cmd = f'bash -c "ls /lib/systemd/system/ | grep {service_name} > /dev/null 2>&1 ; echo $?"'
+        is_installed = True if self.send_command(cmd,True).strip() == '0' else False
+        if not is_installed and status1 == 'masked':
+            self.send_command(f'systemctl unmask {service_name}',True)
+            status1 = self.send_command(f"systemctl is-enabled {service_name}").strip()
         status1 = 'not-found' if status1 not in ('enabled','disabled','masked') else status1
         return status1,status2
+
+    def get_current_timezone(self):
+        date = self.send_command('date +%z').strip()[0:3]
+        print(date)
+        timezone = f"UTC{date}"
+        self.timezone_status_signal.emit(timezone)
 
     def get_renderer(self):
         render = 2 if self.send_command(f'systemctl is-active systemd-networkd').strip() == 'active' else 1
@@ -985,6 +1007,45 @@ class InteractiveSSHWorker(QObject):
         self.send_command(f"cp -f /etc/hosts /boot/uboot/settings/etc/", True)
         self.send_command(f"cp -r -f /etc/chrony/ /boot/uboot/settings/", True)
 
+    def get_hwinfo_file(self,**kwargs):
+        folderpath = kwargs.get('folderpath','')
+        if self.check_connected():
+            try:
+                cur_dir = "/usr/share/synapse/dma-audio-driver/"
+                filename = 'licence.hw.info'
+                if filename in self.send_command(f'ls {cur_dir}'):
+                    self.connect_sftp()
+                    self.receive_sftp(f'{cur_dir}/{filename}', folderpath)
+                    self.close_sftp()
+                else:
+                    self.send_log_string(f'{filename} not found')
+            except Exception as exc:
+                self.send_log_string(f'{exc}.')
+        else:
+            self.send_log_string(f'Not connected')
+
+    def send_license_file(self,**kwargs):
+        filepath = kwargs.get('filepath','')
+        head, tail = os.path.split(filepath)
+        if self.check_connected():
+            try:
+                cur_dir = "/usr/share/synapse/dma-audio-driver/"
+                self.connect_sftp()
+                self.send_sftp(filepath)
+                self.close_sftp()
+                self.send_command(f'mv {tail} {cur_dir}', True)
+            except Exception as exc:
+                self.send_log_string(f'{exc}.')
+        else:
+            self.send_log_string(f'Not connected')
+
+    def set_timezone(self,**kwargs):
+        new_timezone = kwargs.get('timezone','')
+        self.send_log_string('Timezone is changing...')
+        self.send_command(f'bash -c "timedatectl set-timezone {new_timezone}"',True)
+        self.send_log_string(f"New date: {self.send_command('date').strip()}")
+        self.send_log_string('Timezone changed.')
+
     def set_new_renderer(self,**kwargs):
         renderer = kwargs.get('renderer', 2)
         self.send_log_string('Renderer is changing...')
@@ -1023,6 +1084,7 @@ class InteractiveSSHWorker(QObject):
     def update_firmware(self,**kwargs):
         filepath = kwargs.get('filepath', '')
         cleaninstall = kwargs.get('cleaninstall',False)
+        autoreboot = ' ; reboot' if kwargs.get('autoreboot',False) else ''
         if filepath != '':
             if self.check_connected():
                 self.connect_sftp()
@@ -1033,21 +1095,22 @@ class InteractiveSSHWorker(QObject):
                             tail = tail.replace(' ', '\ ')
                             tail = tail.replace('(', '\(')
                             tail = tail.replace(')', '\)')
-                            cmd = f'dpkg -i /home/ubuntu/{tail} ; rm /home/ubuntu/{tail} ; sync'
                             self.send_log_string(f"Installing {tail}")
-                            self.send_command(f"sh -c \"nohup bash -c '{cmd}' > /dev/null 2>&1\"", True)
-                            if 'aes67' in tail:
-                                if 'dma-audio-driver' in self.send_command('ls /usr/share/synapse/').strip().splitlines():
-                                    stor_dir = '/usr/share/synapse/dma-audio-driver/storage/'
-                                    name = 'AppConfig-AppConfig.json'
-                                    if name in self.send_command(f'ls {stor_dir}').strip().splitlines():
-                                        file = self.convert_from_json(self.send_command(f'cat {stor_dir}{name}'))
-                                        if file['value']['RestServer']['Address'] != '0.0.0.0':
-                                            self.send_log_string('Address is changing to 0.0.0.0:9992')
-                                            file['value']['RestServer']['Address'] = '0.0.0.0'
-                                            self.file_to_device(self.convert_to_json(file),name,stor_dir)
-                                            self.send_command(f'systemctl restart {self.dma_driver}')
-                                            self.send_log_string('Device service restarted')
+                            if 'aes67' in tail and cleaninstall:
+                                change_address = f" ; sed -i -E 's/(\"Address\"\s*:\s*)\"[^\"]*\"/\\1\"0.0.0.0\"/' /usr/share/synapse/dma-audio-driver/storage/AppConfig-AppConfig.json ; systemctl restart synapse-dma-audio-driver"
+                            else:
+                                change_address = ''
+                            cmd_clean = ''
+                            if cleaninstall:
+                                if 'aes67' in tail:
+                                    dpkg_name = 'synapse-x-media-dma-aes67-audio-driver'
+                                    folder = '/usr/share/synapse/dma-audio-driver'
+                                else:
+                                    dpkg_name = 'synapse-device'
+                                    folder = '/usr/share/synapse/device'
+                                cmd_clean = f'apt-get purge {dpkg_name} -y ; rm -r {folder} ; '
+                            cmd = f'{cmd_clean}dpkg -i /home/ubuntu/{tail} ; rm /home/ubuntu/{tail}{change_address} ; sync'
+                            self.send_command(f"sh -c \"nohup bash -c '{self.convert_to_base64(cmd)}' > /dev/null 2>&1{autoreboot}\"", True)
                             self.send_log_string("Installed")
                     elif filepath[-4:] == '.tar':
                         if self.send_sftp(filepath):
@@ -1137,7 +1200,7 @@ class InteractiveSSHWorker(QObject):
                                 uart_path = '/dev/ttyUL2' if 'ttyUL2' in self.send_command(f"ls /dev/tty*", True) else '/dev/ttyPS1'
                                 if 'TR804F' in tail:
                                     self.send_log_string('Update FP...')
-                                    cmd = f"service synapse-device stop ; ./device_flasher_2.out UART={uart_path} FRONT=./{tail}"
+                                    cmd = f"systemctl stop synapse-device ; systemctl stop synapse-dma-audio-driver ; ./device_flasher_2.out UART={uart_path} FRONT=./{tail}{autoreboot}"
                                     self.send_command(f"sh -c \"nohup bash -c '{cmd}'\"", True,None,300)
                                 elif 'TR804DECT' in tail or 'TR807DECT' in tail:
                                     if 'TR804DECT' in tail:
@@ -1146,7 +1209,7 @@ class InteractiveSSHWorker(QObject):
                                         dev, cmd_type = '2', 'TR807'
                                     self.send_log_string('Update DECT...')
                                     cmd_cycle = 'for slot in {1..'+ dev + '}; do ' + f'./device_flasher_2.out UART={uart_path} ' + 'SLOT=\${slot} ' + f'{cmd_type}=./{tail} > /dev/null 2>&1 ; done'
-                                    cmd = f'service synapse-device stop ; {cmd_cycle} ; rm ./device_flasher_2.out ; rm ./{tail} ; sync'
+                                    cmd = f'systemctl stop synapse-device ; systemctl stop synapse-dma-audio-driver ; {cmd_cycle} ; rm ./device_flasher_2.out ; rm ./{tail} ; sync{autoreboot}'
                                     try:
                                         self.send_command(f"sh -c \"nohup bash -c '{cmd}' > /dev/null 2>&1\"", True,None,300)
                                     except:
@@ -1171,7 +1234,7 @@ class InteractiveSSHWorker(QObject):
                             if self.send_sftp(self.resource_path(flasher_type)):
                                 self.send_command(f"chmod +x ./{flasher_type}", True)
                                 if self.send_sftp(filepath):
-                                    cmd = f'service synapse-device stop ; {erase_cmd} ; {write_cmd} ; rm ./{flasher_type} ; rm ./{tail} ; sync'
+                                    cmd = f'systemctl stop synapse-device ; systemctl stop synapse-dma-audio-driver ; {erase_cmd} ; {write_cmd} ; rm ./{flasher_type} ; rm ./{tail} ; sync{autoreboot}'
                                     try:
                                         self.send_log_string('Update started...')
                                         self.send_command(f"sh -c \"nohup bash -c '{cmd}' > {flasher_type}.log 2>&1\"", True,None,300)
@@ -1185,8 +1248,13 @@ class InteractiveSSHWorker(QObject):
                         self.send_log_string('No transmit')
                 else:
                     self.send_log_string('Prt: BAD')
+                self.close_sftp()
             else:
                 self.send_log_string('Can not connect')
+
+    def convert_to_base64(self, command: str) -> str:
+        b64 = base64.b64encode(command.encode('utf-8')).decode('ascii')
+        return f'echo {b64} | base64 -d | bash'
 
     def convert_from_yaml(self, data):
         return yaml.safe_load(data)
@@ -1235,6 +1303,35 @@ class SynapseDevice:
         self.worker = None
         self.isTr804 = False
         self.update_filepath = ''
+        self.all_timezones = {
+            "UTC−12": "Etc/GMT+12",
+            "UTC−11 Паго-Паго": "Pacific/Pago_Pago",
+            "UTC−10 Гонолулу": "Pacific/Honolulu",
+            "UTC−09 Анкоридж": "America/Anchorage",
+            "UTC−08 Лос-Анджелес": "America/Los_Angeles",
+            "UTC−07 Финикс": "America/Phoenix",
+            "UTC−06 Чикаго": "America/Chicago",
+            "UTC−05 Нью-Йорк": "America/New_York",
+            "UTC−04 Сантьяго": "America/Halifax",
+            "UTC−03 Буэнос-Айрес": "America/Argentina/Buenos_Aires",
+            "UTC−02 Южная Георгия": "Atlantic/South_Georgia",
+            "UTC−01 Азорские о-ва": "Atlantic/Azores",
+            "UTC±00 Лондон(UTC/GMT)": "Atlantic/Reykjavik",
+            "UTC+01 Берлин": "Europe/Berlin",
+            "UTC+02 Калининград(МСК−1)": "Europe/Kaliningrad",
+            "UTC+03 Москва(МСК)": "Europe/Moscow",
+            "UTC+04 Самара(МСК+1)": "Europe/Samara",
+            "UTC+05 Екатеринбург(МСК+2)": "Asia/Yekaterinburg",
+            "UTC+06 Омск(МСК+3)": "Asia/Omsk",
+            "UTC+07 Красноярск(МСК+4)": "Asia/Krasnoyarsk",
+            "UTC+08 Иркутск(МСК+5)": "Asia/Irkutsk",
+            "UTC+09 Якутск(МСК+6)": "Asia/Yakutsk",
+            "UTC+10 Владивосток(МСК+7)": "Asia/Vladivostok",
+            "UTC+11 Магадан(МСК+8)": "Asia/Magadan",
+            "UTC+12 Петр-Камч(МСК+9)": "Asia/Kamchatka",
+            "UTC+13 Самоа": "Pacific/Tongatapu",
+            "UTC+14 Острова Лайн": "Pacific/Kiritimati"
+        }
 
         self.init_ui()
 
@@ -1517,43 +1614,61 @@ class SynapseDevice:
         self.ButtonStatus = self.create_qpushbutton(True,'Status service')
         self.ButtonReboot = self.create_qpushbutton(True,'Reboot device')
         self.ButtonRepairPartition = self.create_qpushbutton(True,'Repair partition')
-        self.SetDeviceMode = self.create_qpushbutton(True,'Set device mode')
-        self.SetRenderer = self.create_qpushbutton(True,'Set renderer')
+        self.ButtonSetDeviceMode = self.create_qpushbutton(True,'Set device mode')
+        self.ButtonSetRenderer = self.create_qpushbutton(True,'Set renderer')
+        self.ComboBoxTimeZone = self.create_qcombobox(True,self.all_timezones.keys(),False,self.all_timezones.values())
         self.ComboBoxRenderer = self.create_qcombobox(True,['','NetworkManager','networkd'],False)
         self.ComboBoxRenderer.model().item(0).setEnabled(False)
         self.ComboBoxDeviceMode = self.create_qcombobox(True,['','Synapse device','AES67 Node'],False)
         self.ComboBoxDeviceMode.model().item(0).setEnabled(False)
+        self.ButtonSendLicense = self.create_qpushbutton(True, 'Send license')
+        self.ButtonGetLicense = self.create_qpushbutton(True, 'Get hw.info')
+        self.ButtonSetTimeZone = self.create_qpushbutton(True,'Set timezone')
 
         self.ButtonRestart.clicked.connect(lambda: self.send_command('restart_service'))
         self.ButtonStop.clicked.connect(lambda: self.send_command('stop_service'))
         self.ButtonStatus.clicked.connect(lambda: self.send_command('status_service'))
         self.ButtonReboot.clicked.connect(lambda: self.send_command('reboot_device'))
         self.ButtonRepairPartition.clicked.connect(lambda: self.send_command('repair_partition'))
-        self.SetDeviceMode.clicked.connect(self.set_device_mode)
-        self.SetRenderer.clicked.connect(self.set_renderer)
+        self.ButtonSetDeviceMode.clicked.connect(self.set_device_mode)
+        self.ButtonSetRenderer.clicked.connect(self.set_renderer)
+        self.ButtonSendLicense.clicked.connect(self.send_license_file)
+        self.ButtonGetLicense.clicked.connect(self.get_license_file)
+        self.ButtonSetTimeZone.clicked.connect(self.set_timezone)
 
         current_row = 0
 
+        layout_controls_tab_3.addWidget(QLabel('TimeZone: '), current_row, 0, Qt.AlignmentFlag.AlignRight)
+        layout_controls_tab_3.addWidget(self.ComboBoxTimeZone, current_row, 1)
+        layout_controls_tab_3.addWidget(self.ButtonSetTimeZone, current_row, 2)
+
+        current_row += 1
+
         layout_controls_tab_3.addWidget(QLabel('Network renderer: '), current_row, 0, Qt.AlignmentFlag.AlignRight)
         layout_controls_tab_3.addWidget(self.ComboBoxRenderer, current_row, 1)
-        layout_controls_tab_3.addWidget(self.SetRenderer, current_row, 2)
+        layout_controls_tab_3.addWidget(self.ButtonSetRenderer, current_row, 2)
 
         current_row += 1
 
         layout_controls_tab_3.addWidget(QLabel('Device mode: '), current_row,0,Qt.AlignmentFlag.AlignRight)
         layout_controls_tab_3.addWidget(self.ComboBoxDeviceMode,current_row,1)
-        layout_controls_tab_3.addWidget(self.SetDeviceMode, current_row, 2)
+        layout_controls_tab_3.addWidget(self.ButtonSetDeviceMode, current_row, 2)
 
         current_row += 1
 
+        layout_controls_tab_3.addWidget(self.ButtonRestart, current_row, 0)
         layout_controls_tab_3.addWidget(self.ButtonReboot, current_row, 1)
-        layout_controls_tab_3.addWidget(self.ButtonRepairPartition, current_row, 2)
+        layout_controls_tab_3.addWidget(self.ButtonSendLicense, current_row, 2)
 
         current_row += 1
 
-        layout_controls_tab_3.addWidget(self.ButtonRestart,current_row,0)
-        layout_controls_tab_3.addWidget(self.ButtonStop, current_row, 1)
-        layout_controls_tab_3.addWidget(self.ButtonStatus, current_row, 2)
+        layout_controls_tab_3.addWidget(self.ButtonStop, current_row, 0)
+        layout_controls_tab_3.addWidget(self.ButtonRepairPartition, current_row, 1)
+        layout_controls_tab_3.addWidget(self.ButtonGetLicense, current_row, 2)
+
+        current_row += 1
+
+        layout_controls_tab_3.addWidget(self.ButtonStatus, current_row, 0)
 
         self.settings_tabs.addTab(controls_tab_3, "Controls")
 
@@ -1568,6 +1683,7 @@ class SynapseDevice:
         self.ButtonOpenFile = self.create_qpushbutton(True,'Open file')
         self.ButtonInstall = self.create_qpushbutton(True,'Install')
         self.CheckBoxCleanInstall = self.create_qcheckbox(True,"Clean install")
+        self.CheckBoxAutoReboot = self.create_qcheckbox(True, "Auto reboot",True)
 
         self.ButtonOpenFile.clicked.connect(self.open_file)
         self.ButtonInstall.clicked.connect(self.update_firmware)
@@ -1582,7 +1698,8 @@ class SynapseDevice:
 
         current_row += 1
 
-        layout_controls_tab_4.addWidget(self.CheckBoxCleanInstall,current_row,0,1,6,Qt.AlignmentFlag.AlignLeft)
+        layout_controls_tab_4.addWidget(self.CheckBoxCleanInstall,current_row,0,1,2,Qt.AlignmentFlag.AlignLeft)
+        layout_controls_tab_4.addWidget(self.CheckBoxAutoReboot, current_row, 2, 1, 2, Qt.AlignmentFlag.AlignLeft)
 
         current_row += 1
 
@@ -1648,6 +1765,32 @@ class SynapseDevice:
         else:
             self.update_txt_area('Not connected')
 
+    def send_license_file(self):
+        if self.thread is not None:
+            if self.worker is not None:
+                filters = 'licence.info licence.key'
+                filepath = self.select_file(self.CentralWidget, "Open license file", "", filters)
+                self.worker.add_task('send_license',filepath=filepath)
+        else:
+            self.update_txt_area('Not connected')
+
+    def get_license_file(self):
+        if self.thread is not None:
+            if self.worker is not None:
+                folderpath = self.select_folder(self.CentralWidget, "Куда сохранить файл?")
+                if folderpath != '':
+                    folderpath+='/'
+                    self.worker.add_task('get_license',folderpath=folderpath)
+        else:
+            self.update_txt_area('Not connected')
+
+    def set_timezone(self):
+        if self.thread is not None:
+            if self.worker is not None:
+                self.worker.add_task('set_timezone',timezone=list(self.all_timezones.values())[self.ComboBoxTimeZone.currentIndex()])
+        else:
+            self.update_txt_area('Not connected')
+
     def set_device_mode(self):
         if self.thread is not None:
             if self.worker is not None:
@@ -1659,7 +1802,10 @@ class SynapseDevice:
         if self.thread is not None:
             if self.worker is not None:
                 self.worker.add_task('update_start')
-                self.worker.add_task('update_firmware',filepath=self.update_filepath,cleaninstall=self.CheckBoxCleanInstall.isChecked())
+                self.worker.add_task('update_firmware',
+                                     filepath=self.update_filepath,
+                                     cleaninstall=self.CheckBoxCleanInstall.isChecked(),
+                                     autoreboot=self.CheckBoxAutoReboot.isChecked())
                 self.worker.add_task('update_finish')
         else:
             self.update_txt_area('Not connected')
@@ -1698,6 +1844,7 @@ class SynapseDevice:
             self.worker.update_entry.connect(self.dict_to_entry)
             self.worker.device_status_signal.connect(self.update_device_mode)
             self.worker.renderer_status_signal.connect(self.update_renderer)
+            self.worker.timezone_status_signal.connect(self.update_timezone)
 
             self.worker.finished_signal.connect(self.thread.quit)
             self.thread.finished.connect(self.on_disconnected)
@@ -1831,6 +1978,12 @@ class SynapseDevice:
         else:
             self.update_buttons_state('unlock_update')
 
+    def update_timezone(self,timezone):
+        index = self.ComboBoxTimeZone.findText(timezone, Qt.MatchFlag.MatchContains)
+        print(index)
+        if index >= 0:
+            self.ComboBoxTimeZone.setCurrentIndex(index)
+
     def update_renderer(self,renderer):
         self.ComboBoxRenderer.setCurrentIndex(renderer)
 
@@ -1881,10 +2034,12 @@ class SynapseDevice:
         for i in self.AllDisablableElements:
             i.setEnabled(new_state)
 
+    def select_folder(self,parent,title="Выберите папку",start_dir=''):
+        folder_path = QFileDialog.getExistingDirectory(parent,title,start_dir)
+        return folder_path
+
     def select_file(self, parent, title="Выберите файл", start_dir="", filters="Все файлы (*)"):
-        file_path, _ = QFileDialog.getOpenFileName(
-            parent, title, start_dir, filters
-        )
+        file_path, _ = QFileDialog.getOpenFileName(parent, title, start_dir, filters)
         return file_path
 
     def show_confirmation_dialog(self, result_obj: DialogResult,header: str, text: str):
@@ -2015,9 +2170,13 @@ class SynapseDevice:
             self.AllDisablableElements.append(new_chk)
         return new_chk
 
-    def create_qcombobox(self, need_disable : bool, items : list, editable : bool) -> QComboBox:
+    def create_qcombobox(self, need_disable : bool, items : list, editable : bool,userData = None) -> QComboBox:
         new_combox = QComboBox()
-        new_combox.addItems(items)
+        if userData is not None:
+            for label, iana_id in zip(items, userData):
+                new_combox.addItem(label, userData=iana_id)
+        else:
+            new_combox.addItems(items)
         new_combox.setEditable(editable)
         if need_disable:
             self.AllDisablableElements.append(new_combox)
