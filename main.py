@@ -2244,7 +2244,7 @@ if __name__ == "__main__":
     app.setStyle('Fusion')
 
     window = QMainWindow()
-    window.setWindowTitle("TR-804 configurator 25.11.2026")
+    window.setWindowTitle("TR-804 configurator 29.11.2026")
     # self.resize(550, 600)
     # self.setMinimumSize(450, 500)
 
