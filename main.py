@@ -703,12 +703,11 @@ class InteractiveSSHWorker(QObject):
             img_version = ''.join([i for i in img_version if not i.startswith('cat: ')])
             status = f"Image version: {img_version}"
             self.send_log_string(status)
-            status1,status2 = self.get_service_status(self.synapse)
-            self.send_log_string(f'Synapse status: {status1} - {status2}')
-            status1,status2 = self.get_service_status(self.dma_driver)
-            self.send_log_string(f'AES67 status: {status1} - {status2}')
+            self.send_log_string('Timezone is reading')
             self.get_current_timezone()
+            self.send_log_string('Renderer is reading')
             self.get_renderer()
+            self.send_log_string('Service status is reading')
             self.get_device_mode()
             self.get_ptp_mode()
             if not self.check_sd_write():
@@ -749,8 +748,10 @@ class InteractiveSSHWorker(QObject):
             if self.synapse_device_status not in ('masked','not-found'):
                 self.send_log_string('Synapse device not masked, fixing')
                 self.send_command(f'bash -c "systemctl disable {self.synapse} ; systemctl mask {self.synapse}"', True)
-        self.synapse_device_status,_ = self.get_service_status(self.synapse)
-        self.dma_driver_status,_ = self.get_service_status(self.dma_driver)
+        self.synapse_device_status,status = self.get_service_status(self.synapse)
+        self.send_log_string(f'Synapse status: {self.synapse_device_status} - {status}')
+        self.dma_driver_status,status = self.get_service_status(self.dma_driver)
+        self.send_log_string(f'AES67 status: {self.dma_driver_status} - {status}')
         self.device_status_signal.emit(self.synapse_device_status,self.dma_driver_status)
 
     def get_ptp_mode(self):
@@ -1623,7 +1624,7 @@ class SynapseDevice:
         current_row += 1
 
         layout_settings_tab_2.addWidget(self.CheckBoxTimeServers, current_row, 0)
-        layout_settings_tab_2.addWidget(self.EntryTimeServers, current_row, 1, 1, 4)
+        layout_settings_tab_2.addWidget(self.EntryTimeServers, current_row, 1, 1, 5)
 
         current_row += 1
 
@@ -2175,14 +2176,20 @@ class SynapseDevice:
 
     def update_txt_area(self, text='', change_last_line=False):
         formatted_text = f'[{time.strftime("%H:%M:%S")}] {text}'
+        scrollbar = self.TxtArea.verticalScrollBar()
+        at_bottom = scrollbar.value() >= (scrollbar.maximum() - 4)
         cursor = self.TxtArea.textCursor()
         cursor.movePosition(cursor.MoveOperation.End)
         if change_last_line:
             cursor.movePosition(cursor.MoveOperation.StartOfBlock, cursor.MoveMode.KeepAnchor)
             cursor.insertText(formatted_text)
         else:
-            self.TxtArea.append(formatted_text)
-        self.TxtArea.ensureCursorVisible()
+            if not self.TxtArea.document().isEmpty():
+                cursor.insertBlock()
+            cursor.insertText(formatted_text)
+        if at_bottom:
+            self.TxtArea.setTextCursor(cursor)
+            scrollbar.setValue(scrollbar.maximum())
 
     def create_qlineedit(self,need_validation : bool,need_disable : bool, text='', place_holder='', min_width=60, password_mode=False) -> QLineEdit:
         new_entry = QLineEdit()
