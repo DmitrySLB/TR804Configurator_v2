@@ -454,6 +454,9 @@ class InteractiveSSHWorker(QObject):
                 elif task == "send_license":
                     self.send_license_file(**kwargs)
 
+                elif task == "delete_license":
+                    self.delete_license_file()
+
                 elif task == "set_timezone":
                     self.set_timezone(**kwargs)
 
@@ -1045,6 +1048,18 @@ class InteractiveSSHWorker(QObject):
                 self.send_command(f'mv {tail} {cur_dir}', True)
             except Exception as exc:
                 self.send_log_string(f'{exc}.')
+        else:
+            self.send_log_string(f'Not connected')
+
+    def delete_license_file(self):
+        if self.check_connected():
+            if self.ask_user_dialog("Licenses deleting", "Delete all license files?"):
+                try:
+                    cur_dir = "/usr/share/synapse/dma-audio-driver/"
+                    self.send_command(f'rm {cur_dir}licence*', True)
+                    self.send_log_string(f'The license has been deleted.')
+                except Exception as exc:
+                    self.send_log_string(f'{exc}.')
         else:
             self.send_log_string(f'Not connected')
 
@@ -1654,6 +1669,7 @@ class SynapseDevice:
         self.ComboBoxDeviceMode.model().item(0).setEnabled(False)
         self.ButtonSendLicense = self.create_qpushbutton(True, 'Send license')
         self.ButtonGetLicense = self.create_qpushbutton(True, 'Get hw.info')
+        self.ButtonDeleteLicenses = self.create_qpushbutton(True, 'Delete licenses')
         self.ButtonSetTimeZone = self.create_qpushbutton(True,'Set timezone')
 
         self.ButtonRestart.clicked.connect(lambda: self.send_command('restart_service'))
@@ -1665,6 +1681,7 @@ class SynapseDevice:
         self.ButtonSetRenderer.clicked.connect(self.set_renderer)
         self.ButtonSendLicense.clicked.connect(self.send_license_file)
         self.ButtonGetLicense.clicked.connect(self.get_license_file)
+        self.ButtonDeleteLicenses.clicked.connect(self.delete_license_files)
         self.ButtonSetTimeZone.clicked.connect(self.set_timezone)
         self.ButtonSetPTPMode.clicked.connect(self.set_ptp_mode)
 
@@ -1673,8 +1690,8 @@ class SynapseDevice:
         layout_controls_tab_3.addWidget(self.ComboBoxTimeZone, current_row, 0)
         layout_controls_tab_3.addWidget(self.ButtonSetTimeZone, current_row, 1)
         layout_controls_tab_3.addWidget(QLabel(''), current_row, 2, Qt.AlignmentFlag.AlignRight)
-        layout_controls_tab_3.addWidget(self.ButtonRepairPartition, current_row, 3)
-        layout_controls_tab_3.addWidget(self.ButtonReboot, current_row, 4)
+        layout_controls_tab_3.addWidget(self.ButtonRepairPartition, current_row, 4)
+        layout_controls_tab_3.addWidget(self.ButtonReboot, current_row, 5)
 
         current_row += 1
 
@@ -1682,6 +1699,7 @@ class SynapseDevice:
         layout_controls_tab_3.addWidget(self.ButtonSetRenderer, current_row, 1)
         layout_controls_tab_3.addWidget(self.ButtonSendLicense, current_row, 3)
         layout_controls_tab_3.addWidget(self.ButtonGetLicense, current_row, 4)
+        layout_controls_tab_3.addWidget(self.ButtonDeleteLicenses, current_row, 5)
 
         current_row += 1
 
@@ -1689,12 +1707,12 @@ class SynapseDevice:
         layout_controls_tab_3.addWidget(self.ButtonSetDeviceMode, current_row, 1)
         layout_controls_tab_3.addWidget(self.ButtonRestart, current_row, 3)
         layout_controls_tab_3.addWidget(self.ButtonStop, current_row, 4)
+        layout_controls_tab_3.addWidget(self.ButtonStatus, current_row, 5)
 
         current_row += 1
 
         layout_controls_tab_3.addWidget(self.ComboBoxUsePtpToSystem,current_row,0)
         layout_controls_tab_3.addWidget(self.ButtonSetPTPMode, current_row, 1)
-        layout_controls_tab_3.addWidget(self.ButtonStatus, current_row, 3)
 
         self.settings_tabs.addTab(controls_tab_3, "Controls")
 
@@ -1796,7 +1814,8 @@ class SynapseDevice:
             if self.worker is not None:
                 filters = 'licence.info licence.key'
                 filepath = self.select_file(self.CentralWidget, "Open license file", "", filters)
-                self.worker.add_task('send_license',filepath=filepath)
+                if filepath != '':
+                    self.worker.add_task('send_license',filepath=filepath)
         else:
             self.update_txt_area('Not connected')
 
@@ -1807,6 +1826,13 @@ class SynapseDevice:
                 if folderpath != '':
                     folderpath+='/'
                     self.worker.add_task('get_license',folderpath=folderpath)
+        else:
+            self.update_txt_area('Not connected')
+
+    def delete_license_files(self):
+        if self.thread is not None:
+            if self.worker is not None:
+                self.worker.add_task('delete_license')
         else:
             self.update_txt_area('Not connected')
 
@@ -2243,7 +2269,7 @@ if __name__ == "__main__":
     app.setStyle('Fusion')
 
     window = QMainWindow()
-    window.setWindowTitle("TR-804 configurator 29.11.2026")
+    window.setWindowTitle("TR-804 configurator 02.12.2026")
     # self.resize(550, 600)
     # self.setMinimumSize(450, 500)
 
