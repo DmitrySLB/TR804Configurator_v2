@@ -1,24 +1,20 @@
 import os
 import sys
 import base64
-import threading
 import queue
-import re
+import hashlib
 from PyQt6.QtWidgets import (QApplication, QMessageBox, QMainWindow, QWidget, QVBoxLayout,
                              QHBoxLayout, QGroupBox, QLabel, QLineEdit, QFileDialog,
                              QPushButton, QTabWidget, QFormLayout, QTextEdit,
                              QSpinBox, QCheckBox, QGridLayout, QSizePolicy, QFrame, QDoubleSpinBox, QComboBox)
-from PyQt6.QtCore import QObject, pyqtSignal, pyqtSlot, Qt, QThread, QMutex, QWaitCondition, QTimer,QRegularExpression
-from PyQt6.QtGui import QFont, QIntValidator,QValidator, QPalette, QColor
+from PyQt6.QtCore import QObject, pyqtSignal, pyqtSlot, Qt, QThread, QMutex, QWaitCondition, QTimer
+from PyQt6.QtGui import QFont, QIntValidator, QPalette, QColor
 import paramiko
 from paramiko.channel import Channel
 import socket
 import time
 import yaml
 import json
-
-from pyparsing import line_end
-
 
 class DialogResult:
     def __init__(self):
@@ -1123,6 +1119,13 @@ class InteractiveSSHWorker(QObject):
             self.send_command(f'bash -c "{cmd2}"', True)
             self.send_log_string('Device mode changed')
 
+    def get_sha256(self, filepath) -> str:
+        h = hashlib.sha256()
+        with open(filepath, "rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                h.update(chunk)
+        return h.hexdigest().lower()
+
     def update_firmware(self,**kwargs):
         filepath = kwargs.get('filepath', '')
         cleaninstall = kwargs.get('cleaninstall',False)
@@ -1132,6 +1135,7 @@ class InteractiveSSHWorker(QObject):
                 self.connect_sftp()
                 if self.check_sd_write() and self.check_and_repair_partition():
                     head, tail = os.path.split(filepath)
+                    checksum_src = self.get_sha256(filepath)
                     if filepath[-4:] == '.deb':
                         if self.send_sftp(filepath):
                             tail = tail.replace(' ', '\ ')
@@ -1156,10 +1160,15 @@ class InteractiveSSHWorker(QObject):
                             self.send_log_string("Installed")
                     elif filepath[-4:] == '.tar':
                         if self.send_sftp(filepath):
-                            self.send_log_string('Installing boot')
-                            self.send_command(
-                                f"bash -c 'rm /boot/uboot/* ; tar -C \"/boot/uboot\" -xvf ./{tail} ; rm ./{tail} ; sync'", True)
-                            self.send_log_string('Done. Reboot is needed')
+                            checksum_dst = self.send_command(f'sha256sum ./{tail}').split()[0]
+                            if checksum_src == checksum_dst:
+                                self.send_log_string("Checksum OK")
+                                self.send_log_string('Installing boot')
+                                self.send_command(
+                                    f"bash -c 'rm /boot/uboot/* ; tar -C \"/boot/uboot\" -xvf ./{tail} ; rm ./{tail} ; sync'", True)
+                                self.send_log_string('Done. Reboot is needed')
+                            else:
+                                self.send_log_string("Checksum problem")
                     elif filepath[-7:] == '.img.xz':
                         if self.check_sysrq():
                             self.send_log_string("Installing img")
@@ -1171,66 +1180,71 @@ class InteractiveSSHWorker(QObject):
                             time.sleep(0.5)
                             if self.send_sftp(filepath, dir):
                                 self.send_log_string("Preparing...")
-                                size = self.send_command(
-                                    f"xz -l {dir}{tail} | grep '{tail}'").strip().split(' ')
-                                size = [i for i in size if i != '']
-                                max_value_str = str()
-                                for i in size:
-                                    if i == 'MiB' and size[size.index(i) + 2] == 'MiB':
-                                        max_value_str = size[size.index(i) + 1]
-                                        max_value_str = max_value_str[0:max_value_str.index('.')]
-                                        max_value_str = max_value_str.replace(',', '')
-                                        break
-                                max_value : float
-                                if max_value_str != '' and max_value_str.isdigit():
-                                    max_value = float(max_value_str) * 1024 * 1024
-                                else:
-                                    max_value = 3000000000
-                                stop_command = f"systemctl stop synapse-device ; systemctl stop synapse-dma-audio-driver"
-                                ro_command = f"echo 1 > /proc/sys/kernel/sysrq ; sleep 1 ; echo u > /proc/sysrq-trigger ; sleep 1 ; mount -o remount,rw {dir}"
-                                disk = "mmcblk0"
-                                if 'p2.img.xz' in tail:
-                                    disk = "mmcblk0p2"
-                                xz_command = f'xz -dc {dir}{tail} | dd of=/dev/{disk} bs=4M conv=fsync status=progress > {dir}log 2>&1'
-                                sysrq_command = 'echo b > /proc/sysrq-trigger'
-                                self.send_log_string("Image burning")
-                                self.send_command(
-                                    f"sh -c \"nohup bash -c '{stop_command} ; {ro_command} ; {xz_command} ; sleep 10 ; {sysrq_command}' > /dev/null 2>&1 &\"",True)
-                                time.sleep(0.5)
-                                count,prev_cur_value = 0,0
-                                problem,cur_value_str = '',''
-                                while count < 10:
-                                    try:
-                                        log = self.send_command(f"cat {dir}log", True, None, 6).splitlines()
-                                    except Exception as exc:
-                                        count += 1
+                                checksum_dst = self.send_command(f'sha256sum {dir}{tail}').split()[0]
+                                if checksum_src == checksum_dst:
+                                    self.send_log_string("Checksum OK")
+                                    size = self.send_command(
+                                        f"xz -l {dir}{tail} | grep '{tail}'").strip().split(' ')
+                                    size = [i for i in size if i != '']
+                                    max_value_str = str()
+                                    for i in size:
+                                        if i == 'MiB' and size[size.index(i) + 2] == 'MiB':
+                                            max_value_str = size[size.index(i) + 1]
+                                            max_value_str = max_value_str[0:max_value_str.index('.')]
+                                            max_value_str = max_value_str.replace(',', '')
+                                            break
+                                    max_value : float
+                                    if max_value_str != '' and max_value_str.isdigit():
+                                        max_value = float(max_value_str) * 1024 * 1024
                                     else:
-                                        if len(log) <= 4:
+                                        max_value = 3000000000
+                                    stop_command = f"systemctl stop synapse-device ; systemctl stop synapse-dma-audio-driver"
+                                    ro_command = f"echo 1 > /proc/sys/kernel/sysrq ; sleep 1 ; echo u > /proc/sysrq-trigger ; sleep 1 ; mount -o remount,rw {dir}"
+                                    disk = "mmcblk0"
+                                    if 'p2.img.xz' in tail:
+                                        disk = "mmcblk0p2"
+                                    xz_command = f'xz -dc {dir}{tail} | dd of=/dev/{disk} bs=4M conv=fsync status=progress > {dir}log 2>&1'
+                                    sysrq_command = 'echo b > /proc/sysrq-trigger'
+                                    self.send_log_string("Image burning")
+                                    self.send_command(
+                                        f"sh -c \"nohup bash -c '{stop_command} ; {ro_command} ; {xz_command} ; sleep 10 ; {sysrq_command}' > /dev/null 2>&1 &\"",True)
+                                    time.sleep(0.5)
+                                    count,prev_cur_value = 0,0
+                                    problem,cur_value_str = '',''
+                                    while count < 10:
+                                        try:
+                                            log = self.send_command(f"cat {dir}log", True, None, 6).splitlines()
+                                        except Exception as exc:
                                             count += 1
-                                        elif len(log) > 4:
-                                            log = log[-4:]
-                                            cur_value_str = log[-1][0:log[-1].index(' ')]
-                                            if cur_value_str != '' and cur_value_str.isdigit():
-                                                cur_value = float(cur_value_str)
-                                            else:
-                                                cur_value = 0
-                                            proc = f"{(cur_value * 100 // max_value):.0f}"
-                                            self.send_log_string(f"Burning {proc}%",True)
-                                            if 'records in' in log[1]:
-                                                if proc == "100":
-                                                    self.send_log_string("Burning 100%",True)
-                                                    break
+                                        else:
+                                            if len(log) <= 4:
+                                                count += 1
+                                            elif len(log) > 4:
+                                                log = log[-4:]
+                                                cur_value_str = log[-1][0:log[-1].index(' ')]
+                                                if cur_value_str != '' and cur_value_str.isdigit():
+                                                    cur_value = float(cur_value_str)
                                                 else:
-                                                    count = 10
-                                            count = count + 1 if prev_cur_value == cur_value else 0
-                                            prev_cur_value = cur_value
-                                    time.sleep(3)
-                                if count > 9:
-                                    self.send_log_string("Problem, auto-restart has been planned")
+                                                    cur_value = 0
+                                                proc = f"{(cur_value * 100 // max_value):.0f}"
+                                                self.send_log_string(f"Burning {proc}%",True)
+                                                if 'records in' in log[1]:
+                                                    if proc == "100":
+                                                        self.send_log_string("Burning 100%",True)
+                                                        break
+                                                    else:
+                                                        count = 10
+                                                count = count + 1 if prev_cur_value == cur_value else 0
+                                                prev_cur_value = cur_value
+                                        time.sleep(3)
+                                    if count > 9:
+                                        self.send_log_string("Problem, auto-restart has been planned")
+                                    else:
+                                        self.send_command(f"sync", True)
+                                        self.send_log_string("Rebooting...")
+                                    self.add_task("EXIT")
                                 else:
-                                    self.send_command(f"sync", True)
-                                    self.send_log_string("Rebooting...")
-                                self.add_task("EXIT")
+                                    self.send_log_string("Checksum problem")
                             else:
                                 self.send_log_string('Problem downloading')
                         else:
